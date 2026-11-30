@@ -3642,43 +3642,54 @@ Download Rulebook
             st.error(f"❌ Errore nel recupero piloti: {e}")
             return []
     
-    def get_hall_of_fame(self) -> dict:
-        """Ottiene i top driver per categoria per la Hall of Fame"""
+    def get_hall_of_fame(self, include_external: bool = False) -> dict:
+        """Ottiene i top driver per categoria per la Hall of Fame (team + community di default, external opzionali)"""
 
-        # 1. Più titoli vinti
-        titles_query = '''
+        trust_filter = "d.trust_level >= 0" if include_external else "d.trust_level >= 1"
+
+        # 1. Più titoli vinti (campionati reali conclusi; filtro external solo sul vincitore)
+        titles_query = f'''
             SELECT d.last_name as driver, COUNT(*) as count
             FROM championship_standings cs
             JOIN championships ch ON cs.championship_id = ch.championship_id
             JOIN drivers d ON cs.driver_id = d.driver_id
-            WHERE cs.position = 1 AND ch.is_completed = 1 AND d.trust_level >= 1
+            WHERE cs.position = 1
+              AND ch.is_completed = 1
+              AND ch.total_rounds > 0
+              AND {trust_filter}
             GROUP BY cs.driver_id
             ORDER BY count DESC, LOWER(driver) ASC
         '''
 
-        # 2. Più record pista detenuti (solo sessioni ufficiali, come Best Laps)
-        records_query = '''
-            SELECT d.last_name as driver, COUNT(*) as count
+        # 2. Più record pista detenuti (solo sessioni ufficiali, come Best Laps).
+        #    Filtro external sia nel calcolo del record sia sul detentore: a selettore spento
+        #    il record è il migliore tra team e community (stessi detentori della pagina Best Laps)
+        #    COUNT(DISTINCT pista): un pilota con più giri al tempo record sulla stessa pista (tempi identici
+        #    o sessioni FP clonate da ACC dopo un reset del server) conta un solo record
+        records_query = f'''
+            SELECT d.last_name as driver, COUNT(DISTINCT tr.track_name) as count
             FROM (
                 SELECT s.track_name, MIN(l.lap_time) as record_time
                 FROM laps l
                 JOIN sessions s ON l.session_id = s.session_id
                 JOIN drivers d ON l.driver_id = d.driver_id
-                WHERE l.is_valid_for_best = 1 AND l.lap_time > 0 AND d.trust_level >= 1
+                WHERE l.is_valid_for_best = 1 AND l.lap_time > 0
                   AND s.competition_id IS NOT NULL
+                  AND {trust_filter}
                 GROUP BY s.track_name
             ) tr
             JOIN laps l ON l.lap_time = tr.record_time
             JOIN sessions s ON l.session_id = s.session_id AND s.track_name = tr.track_name
             JOIN drivers d ON l.driver_id = d.driver_id
-            WHERE d.trust_level >= 1 AND l.is_valid_for_best = 1
+            WHERE l.is_valid_for_best = 1
               AND s.competition_id IS NOT NULL
+              AND {trust_filter}
             GROUP BY l.driver_id
             ORDER BY count DESC, LOWER(driver) ASC
         '''
 
-        # 3. Più competizioni ufficiali vinte
-        comp_wins_query = '''
+        # 3. Più competizioni ufficiali vinte (massimo punti; filtro external solo sul vincitore)
+        comp_wins_query = f'''
             SELECT d.last_name as driver, COUNT(*) as count
             FROM competition_standings cst
             JOIN competitions comp ON cst.competition_id = comp.competition_id
@@ -3687,7 +3698,7 @@ Download Rulebook
             WHERE comp.is_completed = 1
               AND ch.total_rounds > 0
               AND ch.is_completed != -1
-              AND d.trust_level >= 1
+              AND {trust_filter}
               AND cst.total_points = (
                   SELECT MAX(cst2.total_points)
                   FROM competition_standings cst2
@@ -3697,8 +3708,9 @@ Download Rulebook
             ORDER BY count DESC, LOWER(driver) ASC
         '''
 
-        # 4. Più vittorie in gara (sessioni R ufficiali concluse)
-        race_wins_query = '''
+        # 4. Più vittorie in gara (sessioni R di competizioni concluse, 4Fun e campionati annullati inclusi:
+        #    la vittoria è un fatto. Filtro external solo sul vincitore: la vittoria non passa al 2°)
+        race_wins_query = f'''
             SELECT d.last_name as driver, COUNT(*) as count
             FROM session_results sr
             JOIN sessions s ON sr.session_id = s.session_id
@@ -3708,21 +3720,22 @@ Download Rulebook
               AND s.session_type = 'R'
               AND comp.is_completed = 1
               AND (s.is_time_attack IS NULL OR s.is_time_attack = 0)
-              AND d.trust_level >= 1
+              AND {trust_filter}
             GROUP BY sr.driver_id
             ORDER BY count DESC, LOWER(driver) ASC
         '''
 
-        # 5. Più Time Attack vinti (miglior tempo TA in competizioni concluse, come nel dettaglio pilota)
-        ta_wins_query = '''
+        # 5. Più Time Attack vinti: vince chi prende più punti TA (i guest hanno sempre 0 punti;
+        #    massimo e non "> 0" perché l'ultimo iscritto prende 0). Filtro external solo sul vincitore
+        ta_wins_query = f'''
             SELECT d.last_name as driver, COUNT(*) as count
             FROM time_attack_results tar
             JOIN competitions comp ON tar.competition_id = comp.competition_id
             JOIN drivers d ON tar.driver_id = d.driver_id
             WHERE comp.is_completed = 1
-              AND d.trust_level >= 1
-              AND tar.best_lap_time = (
-                  SELECT MIN(tar2.best_lap_time)
+              AND {trust_filter}
+              AND tar.points = (
+                  SELECT MAX(tar2.points)
                   FROM time_attack_results tar2
                   WHERE tar2.competition_id = tar.competition_id
               )
@@ -3993,7 +4006,7 @@ Download Rulebook
             st.markdown(f"""
             <div style="background: #f8f9fa; padding: 1rem; border-radius: 8px; border-left: 3px solid #6c757d; margin: 1rem 0;">
                 <p style="color: #495057; margin: 0 0 0.5rem 0; font-size: 0.95rem; font-weight: 500;">
-                    ℹ️ Only 🏎️ team and 🤝 community drivers shown - Join the TFL by registering on SimGrid or joining our Discord server
+                    ℹ️ The driver list includes only 🏎️ team and 🤝 community drivers - Join the TFL by registering on SimGrid or joining our Discord server
                 </p>
                 <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75rem 1rem; margin-top: 0.8rem;">
                     {''.join(social_links)}
@@ -4004,7 +4017,8 @@ Download Rulebook
         if selected_driver == "📊 General Summary":
             st.markdown("---")
             st.subheader("👑 Hall of Fame")
-            self.show_all_drivers_summary()
+            include_external = st.checkbox("🌍 Include External Drivers", value=False, key="hof_include_external")
+            self.show_all_drivers_summary(include_external)
             
         else:
             # Trova il pilota selezionato
@@ -4014,10 +4028,10 @@ Download Rulebook
                 st.markdown("---")
                 self.show_driver_details(selected_driver_data)
     
-    def show_all_drivers_summary(self):
+    def show_all_drivers_summary(self, include_external: bool = False):
         """Mostra Hall of Fame piloti: 5 classifiche in griglia (2 sopra, 3 sotto; 1 colonna su mobile)"""
 
-        hof = self.get_hall_of_fame()
+        hof = self.get_hall_of_fame(include_external)
 
         # Ordine fisso delle classifiche: (chiave, icona, titolo, sottotitolo, unità, colore accento)
         boards = [
@@ -4025,7 +4039,7 @@ Download Rulebook
             ('records',   '⚡', 'Best Lap',       'Track time records held',      'records', '#10b981'),
             ('comp_wins', '🥇', 'Competitions',   'Official competitions won',    'wins',    '#3b82f6'),
             ('race_wins', '🏁', 'Races',          'Single race wins',             'wins',    '#ef4444'),
-            ('ta_wins',   '⏱️', 'Time Attack',    'Single Time Attack wins',      'wins',    '#a855f7'),
+            ('ta_wins',   '⏱️', 'Time Attack',    'Time Attack wins (points)',      'wins',    '#a855f7'),
         ]
         medals = {1: '🥇', 2: '🥈', 3: '🥉'}
 
