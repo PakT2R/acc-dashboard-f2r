@@ -8,6 +8,7 @@ Versione ottimizzata per deployment GitHub/Cloud
 import streamlit as st
 import sqlite3
 import json
+import html
 import pandas as pd
 import os
 from datetime import datetime, timedelta, date
@@ -3652,8 +3653,7 @@ Download Rulebook
             JOIN drivers d ON cs.driver_id = d.driver_id
             WHERE cs.position = 1 AND ch.is_completed = 1 AND d.trust_level >= 1
             GROUP BY cs.driver_id
-            ORDER BY count DESC
-            LIMIT 5
+            ORDER BY count DESC, LOWER(driver) ASC
         '''
 
         # 2. Più record pista detenuti (solo sessioni ufficiali, come Best Laps)
@@ -3674,8 +3674,7 @@ Download Rulebook
             WHERE d.trust_level >= 1 AND l.is_valid_for_best = 1
               AND s.competition_id IS NOT NULL
             GROUP BY l.driver_id
-            ORDER BY count DESC
-            LIMIT 5
+            ORDER BY count DESC, LOWER(driver) ASC
         '''
 
         # 3. Più competizioni ufficiali vinte
@@ -3695,8 +3694,7 @@ Download Rulebook
                   WHERE cst2.competition_id = cst.competition_id
               )
             GROUP BY cst.driver_id
-            ORDER BY count DESC
-            LIMIT 5
+            ORDER BY count DESC, LOWER(driver) ASC
         '''
 
         # 4. Più vittorie in gara (sessioni R ufficiali concluse)
@@ -3712,11 +3710,28 @@ Download Rulebook
               AND (s.is_time_attack IS NULL OR s.is_time_attack = 0)
               AND d.trust_level >= 1
             GROUP BY sr.driver_id
-            ORDER BY count DESC
-            LIMIT 5
+            ORDER BY count DESC, LOWER(driver) ASC
+        '''
+
+        # 5. Più Time Attack vinti (miglior tempo TA in competizioni concluse, come nel dettaglio pilota)
+        ta_wins_query = '''
+            SELECT d.last_name as driver, COUNT(*) as count
+            FROM time_attack_results tar
+            JOIN competitions comp ON tar.competition_id = comp.competition_id
+            JOIN drivers d ON tar.driver_id = d.driver_id
+            WHERE comp.is_completed = 1
+              AND d.trust_level >= 1
+              AND tar.best_lap_time = (
+                  SELECT MIN(tar2.best_lap_time)
+                  FROM time_attack_results tar2
+                  WHERE tar2.competition_id = tar.competition_id
+              )
+            GROUP BY tar.driver_id
+            ORDER BY count DESC, LOWER(driver) ASC
         '''
 
         return {
+            'ta_wins':   self.safe_sql_query(ta_wins_query),
             'titles':    self.safe_sql_query(titles_query),
             'records':   self.safe_sql_query(records_query),
             'comp_wins': self.safe_sql_query(comp_wins_query),
@@ -4000,40 +4015,91 @@ Download Rulebook
                 self.show_driver_details(selected_driver_data)
     
     def show_all_drivers_summary(self):
-        """Mostra Hall of Fame piloti divisa per categoria"""
+        """Mostra Hall of Fame piloti: 5 classifiche in griglia (2 sopra, 3 sotto; 1 colonna su mobile)"""
 
         hof = self.get_hall_of_fame()
 
-        medals = ['🥇', '🥈', '🥉', '4️⃣', '5️⃣']
+        # Ordine fisso delle classifiche: (chiave, icona, titolo, sottotitolo, unità, colore accento)
+        boards = [
+            ('titles',    '🏆', 'Championships',  'Valid championships won',      'titles',  '#d4a017'),
+            ('records',   '⚡', 'Best Lap',       'Track time records held',      'records', '#10b981'),
+            ('comp_wins', '🥇', 'Competitions',   'Official competitions won',    'wins',    '#3b82f6'),
+            ('race_wins', '🏁', 'Races',          'Single race wins',             'wins',    '#ef4444'),
+            ('ta_wins',   '⏱️', 'Time Attack',    'Single Time Attack wins',      'wins',    '#a855f7'),
+        ]
+        medals = {1: '🥇', 2: '🥈', 3: '🥉'}
 
-        def build_card_html(title: str, df: pd.DataFrame, unit: str) -> str:
+        def ranked(df: pd.DataFrame):
+            """Posizioni con pari merito (1, 1, 3...)"""
+            rows, prev, pos = [], None, 0
+            for i in range(len(df)):
+                count = int(df.iloc[i]['count'])
+                if count != prev:
+                    pos, prev = i + 1, count
+                rows.append((pos, html.escape(str(df.iloc[i]['driver'])), count))
+            return rows
+
+        def card(key, icon, title, subtitle, unit, color) -> str:
+            rows = ranked(hof.get(key, pd.DataFrame()))
+            head = (f'<div class="hof-head"><span class="hof-icon">{icon}</span>'
+                    f'<div><div class="hof-title">{title}</div><div class="hof-sub">{subtitle}</div></div></div>')
+            if not rows:
+                return (f'<div class="hof-card" style="--accent:{color}">{head}'
+                        f'<div class="hof-empty">No data yet</div></div>')
+
+            top = rows[0][2] or 1
+            # Box in evidenza: tutti i piloti in prima posizione (pari merito inclusi)
+            leaders = [r for r in rows if r[0] == 1]
+            others = [r for r in rows if r[0] != 1]
+            label = unit[:-1] if top == 1 else unit
+            names = ''.join(f'<span class="hof-leader-name">{name}</span>' for _, name, _ in leaders)
+            body = (f'<div class="hof-leader"><span class="hof-medal">🥇</span>'
+                    f'<div class="hof-leader-names">{names}</div>'
+                    f'<span class="hof-leader-count">{top}<small>{label}</small></span></div>')
             rows_html = ''
-            for i in range(5):
-                if i < len(df):
-                    row = df.iloc[i]
-                    bg = 'rgba(255,255,255,0.05)' if i % 2 == 0 else 'transparent'
-                    rows_html += f'<div style="padding:0.45rem 0.6rem;border-radius:6px;background:{bg};font-size:0.95rem;">{medals[i]}&nbsp;<strong>{row["driver"]}</strong>&nbsp;<span style="color:var(--text-color);">· {int(row["count"])} {unit}</span></div>'
-                else:
-                    bg = 'rgba(255,255,255,0.05)' if i % 2 == 0 else 'transparent'
-                    rows_html += f'<div style="padding:0.45rem 0.6rem;border-radius:6px;background:{bg};height:2rem;"></div>'
+            for pos, name, count in others:
+                badge = medals.get(pos, f'<span class="hof-pos">{pos}</span>')
+                rows_html += (f'<div class="hof-row"><span class="hof-rank">{badge}</span>'
+                         f'<span class="hof-name">{name}</span><span class="hof-count">{count}</span>'
+                         f'<div class="hof-bar"><div style="width:{count / top * 100:.0f}%"></div></div></div>')
+            if rows_html:
+                body += f'<div class="hof-list">{rows_html}</div>'
+            return f'<div class="hof-card" style="--accent:{color}">{head}{body}</div>'
 
-            return f'<div style="background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:10px;padding:1rem 1.2rem;margin-bottom:1rem;"><div style="font-size:1.05rem;font-weight:700;margin-bottom:0.8rem;border-bottom:1px solid rgba(255,255,255,0.1);padding-bottom:0.5rem;">{title}</div>{rows_html}</div>'
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            st.markdown(
-                build_card_html('🏆 Valid Championships Won',    hof['titles'],    'title(s)') +
-                build_card_html('🏎️ Track Time Records',        hof['records'],   'record(s)'),
-                unsafe_allow_html=True
-            )
-
-        with col2:
-            st.markdown(
-                build_card_html('🥇 Official Competitions Wins', hof['comp_wins'], 'win(s)') +
-                build_card_html('🏁 Single Race Wins',           hof['race_wins'], 'win(s)'),
-                unsafe_allow_html=True
-            )
+        css = (
+            '<style>'
+            '.hof-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:1rem;margin:0.5rem 0 1rem}'
+            '.hof-card{grid-column:span 3;position:relative;overflow:hidden;border-radius:12px;padding:1rem 1.1rem;'
+            'background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 14%,transparent),rgba(128,128,128,0.04) 55%);'
+            'border:1px solid rgba(128,128,128,0.22)}'
+            '.hof-card:nth-child(n+3){grid-column:span 2}'
+            '.hof-card::before{content:"";position:absolute;inset:0 0 auto 0;height:4px;background:var(--accent)}'
+            '.hof-head{display:flex;align-items:center;gap:0.7rem;margin-bottom:0.9rem}'
+            '.hof-icon{font-size:1.6rem;line-height:1}'
+            '.hof-title{font-weight:800;font-size:1.05rem;letter-spacing:0.02em}'
+            '.hof-sub{font-size:0.78rem;opacity:0.65}'
+            '.hof-leader{display:flex;align-items:center;gap:0.6rem;padding:0.6rem 0.7rem;margin-bottom:0.5rem;border-radius:9px;'
+            'background:color-mix(in srgb,var(--accent) 18%,transparent);border:1px solid color-mix(in srgb,var(--accent) 45%,transparent)}'
+            '.hof-medal{font-size:1.5rem}'
+            '.hof-leader-names{flex:1;min-width:0;display:flex;flex-direction:column;gap:0.15rem}'
+            '.hof-leader-name{font-weight:800;font-size:1.1rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+            '.hof-leader-count{font-weight:800;font-size:1.6rem;color:var(--accent);line-height:1}'
+            '.hof-leader-count small{font-size:0.7rem;font-weight:600;opacity:0.8;margin-left:0.25rem}'
+            '.hof-row{display:grid;grid-template-columns:2rem 1fr auto;align-items:center;column-gap:0.4rem;padding:0.3rem 0.7rem 0.35rem}'
+            '.hof-rank{text-align:center;font-size:1.05rem}'
+            '.hof-pos{display:inline-block;width:1.4rem;height:1.4rem;line-height:1.4rem;border-radius:50%;font-size:0.75rem;font-weight:700;'
+            'background:rgba(128,128,128,0.2)}'
+            '.hof-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.95rem}'
+            '.hof-count{font-weight:700;font-variant-numeric:tabular-nums}'
+            '.hof-bar{grid-column:2 / 4;height:3px;border-radius:2px;background:rgba(128,128,128,0.15);margin-top:0.2rem}'
+            '.hof-bar div{height:100%;border-radius:2px;background:var(--accent);opacity:0.7}'
+            '.hof-list{max-height:13.5rem;overflow-y:auto;scrollbar-width:thin}'
+            '.hof-empty{opacity:0.6;font-style:italic;padding:0.5rem 0.7rem}'
+            '@media (max-width:900px){.hof-grid{grid-template-columns:1fr}.hof-card,.hof-card:nth-child(n+3){grid-column:auto}}'
+            '</style>'
+        )
+        cards = ''.join(card(*b) for b in boards)
+        st.markdown(f'{css}<div class="hof-grid">{cards}</div>', unsafe_allow_html=True)
     
     def show_driver_details(self, driver_data: Dict):
         """Mostra dettagli completi per il pilota selezionato"""
