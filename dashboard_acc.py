@@ -126,7 +126,7 @@ class ACCWebDashboard:
                     
                     return merged_config
                     
-                except Exception as e:
+                except Exception:
                     continue
         
         # Se nessun file trovato, assume cloud per sicurezza
@@ -711,7 +711,7 @@ class ACCWebDashboard:
                         {''.join(social_buttons)}
                     </div>
                     """, unsafe_allow_html=True)
-        except Exception as e:
+        except Exception:
             # Fallback in caso di errore
             pass
 
@@ -781,8 +781,8 @@ class ACCWebDashboard:
         if not self.is_github_deployment:
             with st.expander("ℹ️ System Info", expanded=False):
                 st.write(f"**Database:** `{self.db_path}`")
-                st.write(f"**Configuration:** Loaded")
-                st.write(f"**Environment:** Local Development")
+                st.write("**Configuration:** Loaded")
+                st.write("**Environment:** Local Development")
         
         # Ottieni statistiche
         stats = self.get_database_stats()
@@ -2337,7 +2337,7 @@ Download Rulebook
                                                 )
                                             ))
                                             added_dates.add(formatted_date)
-                                    except Exception as e:
+                                    except Exception:
                                         # Se la conversione fallisce, salta questa data
                                         pass
 
@@ -2866,7 +2866,7 @@ Download Rulebook
                 self.show_session_charts(session_results_df, session_type)
                 
         else:
-            st.warning(f"⚠️ No results found for this session")
+            st.warning("⚠️ No results found for this session")
     
     def show_session_charts(self, results_df: pd.DataFrame, session_type: str):
         """Mostra grafici per la sessione - VERSIONE MIGLIORATA"""
@@ -2921,7 +2921,7 @@ Download Rulebook
                     x='gap_seconds',
                     y='driver',
                     orientation='h',
-                    title=f"Gap from Winner - Best Lap Times (Top 10)",
+                    title="Gap from Winner - Best Lap Times (Top 10)",
                     color='gap_seconds',
                     color_continuous_scale='RdYlGn_r',  # Rosso = più lento, Verde = più veloce
                     hover_data={
@@ -4740,7 +4740,7 @@ def main():
         <div style="text-align: center; color: #666; font-size: 0.8rem;">
             <p>🏁 {dashboard.config['community']['name']}</p>
             <p>{dashboard.config['community'].get('description', 'ACC Server Dashboard')}</p>
-            {f'<p>🌐 Cloud Deployment</p>' if dashboard.is_github_deployment else '<p>🏠 Sviluppo Locale</p>'}
+            {'<p>🌐 Cloud Deployment</p>' if dashboard.is_github_deployment else '<p>🏠 Sviluppo Locale</p>'}
         </div>
         """, unsafe_allow_html=True)
     
