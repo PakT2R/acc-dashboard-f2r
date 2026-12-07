@@ -1039,7 +1039,8 @@ Download Rulebook
             # Ottieni campionati della lega con sessioni Time Attack (TIER e STANDARD)
             cursor.execute("""
                 SELECT ch.championship_id, ch.name, ch.is_completed, ch.start_date,
-                       COUNT(DISTINCT tar.competition_id) as ta_results_count
+                       COUNT(DISTINCT tar.competition_id) as ta_results_count,
+                       ch.championship_type
                 FROM championships ch
                 LEFT JOIN competitions c ON c.championship_id = ch.championship_id
                 LEFT JOIN time_attack_results tar ON tar.competition_id = c.competition_id
@@ -1062,10 +1063,11 @@ Download Rulebook
             champ_map = {}
             champ_default = 0
             first_with_results = None
-            for idx, (champ_id, champ_name, is_completed, start_date, ta_results_count) in enumerate(championships):
+            for idx, (champ_id, champ_name, is_completed, start_date, ta_results_count, champ_type) in enumerate(championships):
                 status_str = " ❌" if is_completed == -1 else (" ✅" if is_completed == 1 else " 🔄")
                 date_str = f" ({start_date[:10]})" if start_date else ""
-                display = f"{champ_name}{date_str}{status_str}"
+                fun_str = "🎉 " if champ_type != 'tier' else ""
+                display = f"{fun_str}{champ_name}{date_str}{status_str}"
                 champ_options.append(display)
                 champ_map[display] = champ_id
                 if ta_results_count > 0 and first_with_results is None:
@@ -1144,6 +1146,7 @@ Download Rulebook
             if selected_competition:
                 comp_id, name, track, round_num, date_start, date_end, weekend_format, is_completed, session_count, results_count, league_name, championship_name, championship_type = competition_map[selected_competition]
                 is_tier = (championship_type == 'tier')
+                ta_weight = self.get_ta_weight(cursor, comp_id)
 
                 # Header competizione
                 round_str = f"Round {round_num} - " if round_num else ""
@@ -1289,6 +1292,9 @@ Download Rulebook
                     })
 
                 df = pd.DataFrame(data)
+                # TA senza peso punti: solo confronto tempi, colonna Points nascosta
+                if not ta_weight:
+                    df = df.drop(columns=['Points'])
 
                 # Calcola altezza per mostrare almeno 15 piloti senza scroll
                 # ~35px per riga + ~38px per header
@@ -1301,7 +1307,7 @@ Download Rulebook
 
                 # Applica colore alla colonna Points: verde se scaduta (punti definitivi), rosso altrimenti (punti provvisori)
                 points_style = 'color: #44BB44; font-weight: bold' if is_expired else 'color: #FF4444; font-weight: bold'
-                styled_df = df.style.map(lambda x: points_style, subset=['Points'])
+                styled_df = df.style.map(lambda x: points_style, subset=['Points']) if ta_weight else df.style
 
                 st.dataframe(
                     styled_df,
@@ -1314,9 +1320,10 @@ Download Rulebook
                     }
                 )
 
-                # Griglia di partenza (provvisoria finché il TA è aperto)
-                st.markdown("---")
-                self.render_starting_grid(grid_source, is_expired, comp_id, grid_no_ta)
+                # Griglia di partenza (provvisoria finché il TA è aperto): solo campionati TIER
+                if is_tier:
+                    st.markdown("---")
+                    self.render_starting_grid(grid_source, is_expired, comp_id, grid_no_ta)
 
                 # Grafico scostamento dal tempo medio
                 st.markdown("---")
@@ -1374,6 +1381,18 @@ Download Rulebook
 
         except Exception as e:
             st.error(f"❌ Error loading Time Attack data: {e}")
+
+    @staticmethod
+    def get_ta_weight(cursor, comp_id: int) -> float:
+        """Peso dei punti TA (points_systems.time_attack_weight): 0 = TA solo confronto tempi, senza punti"""
+        cursor.execute("""
+            SELECT ps.time_attack_weight
+            FROM competitions c
+            LEFT JOIN points_systems ps ON c.points_system_json = ps.name
+            WHERE c.competition_id = ?
+        """, (comp_id,))
+        row = cursor.fetchone()
+        return (row[0] or 0) if row else 0
 
     def render_starting_grid(self, ta_drivers, is_final: bool, comp_id: int, no_ta_drivers=None):
         """Griglia di partenza dal TA: iscritti invertiti, guest alla propria posizione TA
@@ -1534,7 +1553,8 @@ Download Rulebook
             # Ottieni campionati della lega con conteggio risultati
             cursor.execute("""
                 SELECT ch.championship_id, ch.name, ch.is_completed, ch.start_date,
-                       COUNT(DISTINCT cs.competition_id) as results_count
+                       COUNT(DISTINCT cs.competition_id) as results_count,
+                       ch.championship_type
                 FROM championships ch
                 LEFT JOIN competition_standings cs ON cs.competition_id IN (
                     SELECT competition_id FROM competitions WHERE championship_id = ch.championship_id
@@ -1558,10 +1578,11 @@ Download Rulebook
             champ_map = {}
             champ_default = 0
             first_with_results = None
-            for idx, (champ_id, champ_name, is_completed, start_date, results_count) in enumerate(championships):
+            for idx, (champ_id, champ_name, is_completed, start_date, results_count, champ_type) in enumerate(championships):
                 status_str = " ❌" if is_completed == -1 else (" ✅" if is_completed == 1 else " 🔄")
                 date_str = f" ({start_date[:10]})" if start_date else ""
-                display = f"{champ_name}{date_str}{status_str}"
+                fun_str = "🎉 " if champ_type != 'tier' else ""
+                display = f"{fun_str}{champ_name}{date_str}{status_str}"
                 champ_options.append(display)
                 champ_map[display] = champ_id
                 if results_count > 0 and first_with_results is None:
@@ -1706,6 +1727,10 @@ Download Rulebook
                         'guests_beaten': 'G+',
                         'beaten_by_guests': 'G-'
                     }
+
+                    # TA senza peso punti: colonna TA Pts nascosta
+                    if not self.get_ta_weight(cursor, comp_id):
+                        columns_to_show.remove('time_attack_points')
 
                     results_display = results_display[columns_to_show]
                     results_display.columns = [column_names[col] for col in columns_to_show]
@@ -3731,8 +3756,10 @@ Download Rulebook
             SELECT d.last_name as driver, COUNT(*) as count
             FROM time_attack_results tar
             JOIN competitions comp ON tar.competition_id = comp.competition_id
+            JOIN points_systems ps ON comp.points_system_json = ps.name
             JOIN drivers d ON tar.driver_id = d.driver_id
             WHERE comp.is_completed = 1
+              AND ps.time_attack_weight > 0
               AND {trust_filter}
               AND tar.points = (
                   SELECT MAX(tar2.points)
